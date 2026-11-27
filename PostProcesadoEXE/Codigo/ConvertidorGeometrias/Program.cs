@@ -10,6 +10,7 @@ using SharpGLTF.Geometry;
 using SharpGLTF.Geometry.VertexTypes;
 using SharpGLTF.Materials;
 using SharpGLTF.Scenes;
+using UnboxCompartido;
 
 namespace ConvertidorGeometrias
 {
@@ -204,6 +205,7 @@ namespace ConvertidorGeometrias
                 if (!Directory.Exists(RUTA_BASE_SALIDA)) Directory.CreateDirectory(RUTA_BASE_SALIDA);
                 try { Directory.CreateDirectory(Path.GetDirectoryName(RUTA_LOG)); } catch { }
 
+                Consola.CarpetaLogs = Path.Combine(_basePluginFolder, "Logs");
                 Consola.Encabezado(
                     "POST-PROCESO DE GEOMETRIAS",
                     "Suelda y diezma (QEM) la geometria que vuelca Revit, valida y repara las piezas rotas, y publica el .tbv del visor 3D mas el JSON de habitaciones.",
@@ -243,8 +245,7 @@ namespace ConvertidorGeometrias
                         ultimaPasadaFallidos = DateTime.Now;
                     }
 
-                    Consola.Esperando(0);
-                    Consola.Esperando(0);
+                    Consola.Esperando(0);   // atiende tambien las teclas E/S/L/X
                     Thread.Sleep(500); // Pausa de escucha
                 }
             }
@@ -302,6 +303,7 @@ namespace ConvertidorGeometrias
 
             Log($"===== Procesando: {Path.GetFileName(filePath)} =====");
             Consola.Detalle(LineaProgreso(nombreProyecto));   // T07: [N/M] del lote
+            Consola.Entrada(filePath);
             Consola.FilaInicio(nombreProyecto, "leyendo dump");
 
             try
@@ -375,7 +377,7 @@ namespace ConvertidorGeometrias
             {
                 Log(" !!! FALLA: " + ex.Message + "\n" + ex.StackTrace);
                 Consola.Detalle(LineaProgreso(nombreProyecto));   // T07
-                Consola.FilaFin(nombreProyecto, TimeSpan.Zero, false, ex.Message);
+                Consola.FilaFallo(nombreProyecto, TimeSpan.Zero, ex);   // auditoria: Logs\Errores\<fecha>_Geometria_<proyecto>.txt
 
                 // El .bin es irreproducible sin volver a exportar desde Revit: en vez de
                 // borrarlo se aparta, para poder diagnosticar y reprocesar.
@@ -2213,7 +2215,7 @@ namespace ConvertidorGeometrias
             catch (Exception ex)
             {
                 // Los sprites son un adorno: si fallan, el .tbv sigue siendo valido sin el bloque (no se escribio nada).
-                Console.WriteLine("[sprites] no se pudo escribir el bloque: " + ex.Message);
+                Log("[sprites] no se pudo escribir el bloque: " + ex.Message);   // al log, no a la consola: no rompe la tabla
             }
         }
 
@@ -2224,239 +2226,7 @@ namespace ConvertidorGeometrias
         }
     }
 
-    /// <summary>
-    /// Render de la consola, unificado con el resto de los post-procesadores del pipeline
-    /// (Parametros, Tablas, Posiciones, Geometrias, Planos): un encabezado fijo arriba con el
-    /// nombre y la descripcion del proceso, y de ahi para abajo UN RENGLON POR PROYECTO con
-    /// hora de inicio, hora de fin, barra de avance, porcentaje, etapa en curso y duracion.
-    ///
-    /// El renglon se dibuja en el lugar mientras avanza (con \r) y se cierra con un salto de
-    /// linea recien cuando el proyecto termina, asi la consola queda como un historial legible
-    /// en vez de una barra de progreso que se pisa a si misma.
-    ///
-    /// La barra usa '#' y '-' a proposito, no bloques Unicode: estos exes corren en la consola
-    /// que les toque y con la codepage por defecto los caracteres de bloque salen como '?'.
-    ///
-    /// TODO el dibujado va bajo un candado. No es precaucion teorica: en Planos el avance lo
-    /// reportan varios hilos a la vez (el lote de planos corre en Parallel.ForEach), y sin el
-    /// candado dos hilos escribiendo su \r y sus fragmentos se entrelazaban dejando renglones
-    /// ilegibles del tipo
-    ///   "SO_DU  08:09  [SO_DU  ##------[] ##------ 25%]  25%  generando..SO_DU  08:09..."
-    /// Los otros cuatro post-procesadores son monohilo y el candado no les cuesta nada.
-    /// </summary>
-            public static class Consola
-    {
-        private const string SIN_HORA = "--:--";
-
-        private static readonly object _candado = new object();
-        private static string _nombre = "";
-        private static string _etapa = "";
-        private static DateTime _inicio;
-        private static int _pct;
-        
-        private static DateTime? _ultimoFin = null;
-        private static int _esperandoIndex = 0;
-        private static char[] _spinner = new[] { '\\', '|', '/', '-' };
-        private static bool _enEsperando = false;
-        // T07: avance "[N/M] ..." del lote (ProgresoLotes); se agrega como DETALLE al final del renglon.
-        private static string _detalle = "";
-        private static int _ultLargoFila = 0;
-        public static void Detalle(string d) { lock (_candado) { _detalle = d ?? ""; } }
-
-        /// <summary>Hora en que arranco el proyecto en curso; la usa el log para su columna HoraInicio.</summary>
-        public static DateTime InicioActual { get { return _inicio; } }
-
-        public static void Encabezado(string titulo, string descripcion, string[][] rutas)
-        {
-            lock (_candado)
-            {
-                Console.WriteLine();
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.WriteLine(new string('=', 88));
-                Console.WriteLine("  MIP  -  " + titulo);
-                Console.ResetColor();
-                Console.ForegroundColor = ConsoleColor.Gray;
-                foreach (string linea in Envolver(descripcion, 84)) Console.WriteLine("  " + linea);
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.WriteLine(new string('-', 88));
-                Console.ResetColor();
-                foreach (string[] r in rutas)
-                {
-                    Console.ForegroundColor = ConsoleColor.DarkGray;
-                    Console.Write("  [" + r[2].PadRight(2) + "] " + r[0].PadRight(8) + " ");
-                    Console.ForegroundColor = ConsoleColor.Gray;
-                    Console.WriteLine(r[1]);
-                }
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.WriteLine(new string('=', 88));
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.WriteLine("DELTA\tINICIO\tFIN\tPROYECTO\tAVANCE\tETAPA\tTIEMPO\tDETALLE");
-                Console.ResetColor();
-            }
-        }
-
-        public static void Esperando(int pendientes)
-        {
-            lock (_candado)
-            {
-                _enEsperando = true;
-                Console.ForegroundColor = ConsoleColor.DarkGray;
-                Console.Write("\rEsperando cambios " + _spinner[_esperandoIndex % _spinner.Length] + " " + (pendientes > 0 ? $"({pendientes} pendientes)" : "") + "    ");
-                Console.ResetColor();
-                _esperandoIndex++;
-            }
-        }
-        
-        private static void BorrarEsperando()
-        {
-            if (_enEsperando)
-            {
-                Console.Write("\r" + new string(' ', 50) + "\r");
-                _enEsperando = false;
-            }
-        }
-
-        public static void FilaInicio(string nombre, string etapa)
-        {
-            lock (_candado)
-            {
-                BorrarEsperando();
-                _nombre = nombre ?? "";
-                _etapa = etapa ?? "";
-                _inicio = DateTime.Now;
-                _pct = 0;
-                Pintar(false, TimeSpan.Zero, true, null);
-            }
-        }
-
-        public static void FilaProgreso(int pct)
-        {
-            lock (_candado)
-            {
-                BorrarEsperando();
-                _pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
-                Pintar(false, TimeSpan.Zero, true, null);
-            }
-        }
-
-        public static void FilaProgreso(int pct, string etapa)
-        {
-            lock (_candado)
-            {
-                BorrarEsperando();
-                if (!string.IsNullOrEmpty(etapa)) _etapa = etapa;
-                _pct = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
-                Pintar(false, TimeSpan.Zero, true, null);
-            }
-        }
-
-        public static void FilaFin(string nombre, TimeSpan t, bool ok, string resumen)
-        {
-            lock (_candado)
-            {
-                BorrarEsperando();
-                if (!string.IsNullOrEmpty(nombre)) _nombre = nombre;
-                if (ok) _pct = 100;
-                _etapa = ok ? "listo" : "ERROR";
-                DateTime fin = DateTime.Now;
-                Pintar(true, t, ok, fin, resumen);
-                Console.WriteLine();
-                _ultimoFin = fin;
-            }
-        }
-
-        private static void Pintar(bool terminado, TimeSpan t, bool ok, DateTime? fin)
-        {
-            Pintar(terminado, t, ok, fin, null);
-        }
-
-        private static void Pintar(bool terminado, TimeSpan t, bool ok, DateTime? fin, string cola)
-        {
-            string sIni = _inicio == default(DateTime) ? SIN_HORA : _inicio.ToString("HH:mm");
-            string sFin = fin.HasValue ? fin.Value.ToString("HH:mm") : SIN_HORA;
-            
-            string sDelta = "";
-            if (_ultimoFin.HasValue)
-            {
-                TimeSpan delta = _inicio - _ultimoFin.Value;
-                sDelta = $"{(int)delta.TotalMinutes:D2}:{delta.Seconds:D2}";
-            }
-            else
-            {
-                sDelta = "00:00";
-            }
-
-            int llenos = (int)Math.Round(_pct / 100.0 * 10);
-            if (llenos < 0) llenos = 0;
-            if (llenos > 10) llenos = 10;
-            
-            string barraAvance = "";
-            if (terminado && ok) {
-                barraAvance = $"Finalizado {sDelta}";
-                sDelta = ""; // Se limpia del principio segun ejemplo
-            } else {
-                barraAvance = $"[{new string('#', llenos)}{new string('-', 10 - llenos)}] {_pct}%";
-            }
-
-            // Limpiamos linea
-            Console.Write("\r" + new string(' ', AnchoUtilFila()) + "\r");
-            
-            if (ok) Console.ForegroundColor = ConsoleColor.Gray;
-            else Console.ForegroundColor = ConsoleColor.Red;
-            
-            string dur = terminado ? Duracion(t) : "-";
-            
-            string res = $"{sDelta}\t{sIni}\t{sFin}\t{_nombre}\t{barraAvance}\t{_etapa}\t{dur}";
-            if (!string.IsNullOrEmpty(cola)) res += "\t" + cola;
-            if (!string.IsNullOrEmpty(_detalle)) res += (string.IsNullOrEmpty(cola) ? "\t" : "  ") + _detalle;
-            _ultLargoFila = res.Length + 40;
-            
-            Console.Write(AjustarFila(res));
-            Console.ResetColor();
-        }
-
-        // La fila se repinta con '\r'. Si es mas ancha que la ventana se parte en dos renglones y cada
-        // repintado queda apilado debajo del anterior: se expanden los tabuladores (paradas de 8) y se
-        // recorta a ancho-1 para que ocupe SIEMPRE un solo renglon.
-        private static int AnchoUtilFila()
-        {
-            try { int w = Console.WindowWidth; return w > 20 ? w - 1 : 119; }
-            catch { return 119; }
-        }
-
-        private static string AjustarFila(string fila)
-        {
-            int max = AnchoUtilFila();
-            var sb = new System.Text.StringBuilder(max);
-            foreach (char c in fila ?? "")
-            {
-                if (sb.Length >= max) break;
-                if (c == '\t') { int n = 8 - (sb.Length % 8); sb.Append(' ', Math.Min(n, max - sb.Length)); }
-                else if (c == '\r' || c == '\n') sb.Append(' ');
-                else sb.Append(c);
-            }
-            return sb.ToString();
-        }
-        public static string Duracion(TimeSpan t)
-        {
-            if (t.TotalSeconds < 60) return t.TotalSeconds.ToString("F1") + "s";
-            return (int)t.TotalMinutes + "m " + t.Seconds + "s";
-        }
-
-        private static string[] Envolver(string texto, int ancho)
-        {
-            var lineas = new System.Collections.Generic.List<string>();
-            string actual = "";
-            foreach (string palabra in (texto ?? "").Split(' '))
-            {
-                if (actual.Length == 0) actual = palabra;
-                else if (actual.Length + 1 + palabra.Length <= ancho) actual += " " + palabra;
-                else { lineas.Add(actual); actual = palabra; }
-            }
-            if (actual.Length > 0) lineas.Add(actual);
-            return lineas.ToArray();
-        }
-    }
+    // La consola (titulo, carpetas con tecla, tabla N/Archivo/Fecha/Hora/Seg/OK y auditoria) es UnboxCompartido.Consola: ver ConsolaExe.cs (copia de R_01/tools/_compartido).
 
 
 }
