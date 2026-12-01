@@ -53,9 +53,11 @@ namespace ConvertidorGeometrias
         // en cada clonado (CopiarPropiedadesDe) o el visor muestra "—" sin ningún error.
         public string Level = "";
         public float Area = float.NaN, Length = float.NaN, Volume = float.NaN;
+        // Formato .bin v9+: «Marca» de Revit (la numeración de la pieza: "309", "C8", "V12"). "" = sin dato.
+        public string Mark = "";
         public void CopiarPropiedadesDe(MeshData o)
         {
-            Level = o.Level; Area = o.Area; Length = o.Length; Volume = o.Volume;
+            Level = o.Level; Area = o.Area; Length = o.Length; Volume = o.Volume; Mark = o.Mark;
         }
         public List<Vector3> Vertices = new List<Vector3>();
         public List<Vector3> Normals = new List<Vector3>();
@@ -1296,7 +1298,7 @@ namespace ConvertidorGeometrias
             using (var fs = File.OpenRead(path))
             using (var reader = new BinaryReader(fs))
             {
-                bool v2 = false, v3 = false, v4 = false, v5 = false, v6 = false, v7 = false, v8 = false;
+                bool v2 = false, v3 = false, v4 = false, v5 = false, v6 = false, v7 = false, v8 = false, v9 = false;
                 if (fs.Length >= 8)
                 {
                     int magic = reader.ReadInt32();
@@ -1310,6 +1312,7 @@ namespace ConvertidorGeometrias
                         v6 = version >= 6;
                         v7 = version >= 7;
                         v8 = version >= 8;
+                        v9 = version >= 9;
                         stats.FormatVersion = version;
                     }
                     else
@@ -1364,6 +1367,9 @@ namespace ConvertidorGeometrias
                         mesh.Length = reader.ReadSingle();
                         mesh.Volume = reader.ReadSingle();
                     }
+
+                    // v9: «Marca» de Revit (numeración de la pieza), después del volumen.
+                    if (v9) mesh.Mark = reader.ReadString() ?? "";
 
                     if (v2)
                     {
@@ -1761,7 +1767,9 @@ namespace ConvertidorGeometrias
         static void ExportToViewerBin(List<MeshData> meshes, string path, PipelineStats stats)
         {
             const int MAGIC = 0x56544254; // "TBTV"
-            const int VERSION = 7;
+            // v8 (2026-12): cada instancia agrega, justo después de volume y antes del byte xf, int32 markIdx = la «Marca» de
+            // Revit (numeración: "309", "C8") como índice en la tabla de nombres, -1 = sin dato. Pedido bb0dafd0 (ver «Viga 309»).
+            const int VERSION = 8;
             // Tope del prefijo de longitud (uint16) de cada nombre de la tabla.
             const int NAME_MAX_BYTES = 65535;
             const float UNITS_PER_METER_OUT = 1.0f; // el pipeline siempre entrega metros de acá en más
@@ -1909,11 +1917,13 @@ namespace ConvertidorGeometrias
             var instFamIdx = new List<int>(instSource.Count);
             var instTypIdx = new List<int>(instSource.Count);
             var instLvlIdx = new List<int>(instSource.Count);
+            var instMarkIdx = new List<int>(instSource.Count);
             foreach (var m in instSource)
             {
                 instFamIdx.Add(indiceNombre(m.FamilyName));
                 instTypIdx.Add(indiceNombre(m.TypeName));
                 instLvlIdx.Add(indiceNombre(m.Level));
+                instMarkIdx.Add(indiceNombre(m.Mark));
             }
             int archivoIdx = indiceNombre(stats.ArchivoRvt);
 
@@ -1998,6 +2008,7 @@ namespace ConvertidorGeometrias
                     w.Write(m.Area);        // v5: m² (NaN = sin parámetro)
                     w.Write(m.Length);      // v5: m
                     w.Write(m.Volume);      // v5: m³
+                    w.Write(instMarkIdx[i]); // v8: «Marca» (índice en la tabla de nombres, -1 = sin dato)
                     // v6: 0 = sólo traslación (3 floats); 1 = matriz afín (M 3x3 por filas + t = 12 floats): mundo = M·pool + t
                     var xf = instXf[i];
                     if (xf == null)
